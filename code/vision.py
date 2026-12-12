@@ -181,11 +181,18 @@ def run(model_id=DEFAULT_MODEL, cache_path=DEFAULT_CACHE, usage_path=DEFAULT_USA
         try:
             loaded=json.loads(cache_path.read_text(encoding='utf-8'))
             old={x['media_path']:x for x in loaded.get('assets',[]) if x.get('status')=='ok'}
+            # Normalize caches created by earlier versions too, so a rerun after
+            # updating code does not require re-downloading/re-running the model.
+            for record in old.values():
+                if isinstance(record.get('visual'),dict):
+                    record['visual']=parse_json_answer(json.dumps(record['visual'],ensure_ascii=False))
         except Exception:old={}
     todo=[a for a in assets if a['media_path'] not in old or old[a['media_path']].get('sha256')!=a['sha256'] or old[a['media_path']].get('model')!=model_id]
     if not todo:
         print(f'Visual cache is current: {len(assets)} assets; no new inference calls needed.')
-        _write_usage(usage_path,model_id,[old[a['media_path']] for a in assets if a['media_path'] in old],len(assets),0)
+        normalized=[old[a['media_path']] for a in assets if a['media_path'] in old]
+        cache_path.write_text(json.dumps({'model':model_id,'assets':normalized},ensure_ascii=False,indent=2),encoding='utf-8')
+        _write_usage(usage_path,model_id,normalized,len(assets),0)
         return
     import torch
     if not torch.cuda.is_available():raise RuntimeError('CUDA GPU not detected; select Kaggle GPU T4 x2 in Notebook settings.')
