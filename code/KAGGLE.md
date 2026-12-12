@@ -36,10 +36,13 @@ assert torch.cuda.is_available() and torch.cuda.device_count() >= 2, "Choose Kag
 !python code/main.py --input dataset/marketing_requests.csv --output output.csv --traces evaluation/agent_traces.jsonl
 !python code/evaluation/main.py output.csv
 
-import csv, json
+from pathlib import Path
 from IPython.display import FileLink, display
 with open("evaluation/evaluation.md", encoding="utf-8") as f:
-    print("\n".join(f.read().splitlines()[:12]))
+    report = f.read().splitlines()
+print("\n".join(report[:12]))
+review_rows = [line for line in report if "| REVIEW |" in line]
+print("\nFirst review reasons:\n" + "\n".join(review_rows[:25]) if review_rows else "\nNo review cases.")
 display(FileLink("output.csv"))
 display(FileLink("evaluation/evaluation.md"))
 display(FileLink("evaluation/usage_report.md"))

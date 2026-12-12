@@ -97,9 +97,32 @@ def parse_json_answer(text):
         if not isinstance(x,dict):raise ValueError('Expected an object')
     except Exception:
         return {'visual_summary':'','scene_elements':[],'visible_text':[],'brand_or_product_cues':[],'uncertainty':['Model response could not be parsed as JSON.'],'raw_response':text[:3000]}
-    for key in ('scene_elements','visible_text','brand_or_product_cues','uncertainty'):
-        if not isinstance(x.get(key),list):x[key]=[]
-    x['visual_summary']=str(x.get('visual_summary') or '')
+    for key in ('scene_elements','brand_or_product_cues','uncertainty'):
+        value=x.get(key,[])
+        if not isinstance(value,list):value=[value] if value else []
+        x[key]=[str(v).strip() for v in value if str(v).strip()][:30]
+    raw_text=x.get('visible_text',[])
+    if not isinstance(raw_text,list):raw_text=[raw_text] if raw_text else []
+    visible=[]
+    for item in raw_text[:40]:
+        if isinstance(item,str):
+            exact=item.strip(); conf='low'; location='unspecified'; timestamp=None
+        elif isinstance(item,dict):
+            exact=str(item.get('exact_text') or item.get('text') or item.get('transcription') or '').strip()
+            raw_conf=item.get('confidence','low')
+            if isinstance(raw_conf,(int,float)):
+                conf='high' if raw_conf>=0.8 else ('medium' if raw_conf>=0.5 else 'low')
+            else:
+                c=str(raw_conf).lower()
+                conf='high' if 'high' in c else ('medium' if 'medium' in c or 'moderate' in c else 'low')
+            location=str(item.get('location') or item.get('approx_location') or 'unspecified')
+            timestamp=item.get('timestamp_or_null',item.get('timestamp'))
+            if timestamp in ('','null','None'):timestamp=None
+            elif timestamp is not None:timestamp=str(timestamp)
+        else:continue
+        if exact:visible.append({'exact_text':exact,'confidence':conf,'location':location,'timestamp_or_null':timestamp})
+    x['visible_text']=visible
+    x['visual_summary']=str(x.get('visual_summary') or x.get('summary') or '').strip()
     return x
 
 
@@ -109,11 +132,15 @@ def worker(gpu_id, model_id, assets, max_frames, out_path, max_new_tokens):
     from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
     from qwen_vl_utils import process_vision_info
     torch.cuda.set_device(gpu_id)
+    print(f'[VLM] worker {gpu_id} sees {torch.cuda.get_device_name(gpu_id)}; CUDA available={torch.cuda.is_available()}',flush=True)
     quant=BitsAndBytesConfig(load_in_4bit=True,bnb_4bit_quant_type='nf4',bnb_4bit_use_double_quant=True,bnb_4bit_compute_dtype=torch.float16)
     processor=AutoProcessor.from_pretrained(model_id,min_pixels=256*28*28,max_pixels=768*28*28)
     model=Qwen2_5_VLForConditionalGeneration.from_pretrained(
         model_id,torch_dtype=torch.float16,quantization_config=quant,device_map={'':gpu_id},low_cpu_mem_usage=True
     ).eval()
+    if getattr(model,'generation_config',None) is not None:
+        model.generation_config.temperature=None
+    print(f'[VLM] worker {gpu_id} model device map: {getattr(model,"hf_device_map",{})}',flush=True)
     records=[]; input_tokens=0; output_tokens=0; calls=0
     for asset in assets:
         temp=None
