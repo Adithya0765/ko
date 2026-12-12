@@ -6,7 +6,7 @@ Designed for a Kaggle T4 x2 notebook: two independent workers each load one
 cached by SHA-256 so reruns do not repeat inference for unchanged files.
 """
 from __future__ import annotations
-import argparse, hashlib, json, multiprocessing as mp, os, re, sqlite3, tempfile, traceback
+import argparse, csv, hashlib, json, multiprocessing as mp, os, re, sqlite3, tempfile, traceback
 from pathlib import Path
 from typing import Any
 
@@ -157,8 +157,8 @@ def run(model_id=DEFAULT_MODEL, cache_path=DEFAULT_CACHE, usage_path=DEFAULT_USA
         except Exception:old={}
     todo=[a for a in assets if a['media_path'] not in old or old[a['media_path']].get('sha256')!=a['sha256'] or old[a['media_path']].get('model')!=model_id]
     if not todo:
-        print(f'Visual cache is current: {len(assets)} assets; no model calls needed.')
-        _write_usage(usage_path,model_id,[],len(assets),0)
+        print(f'Visual cache is current: {len(assets)} assets; no new inference calls needed.')
+        _write_usage(usage_path,model_id,[old[a['media_path']] for a in assets if a['media_path'] in old],len(assets),0)
         return
     import torch
     if not torch.cuda.is_available():raise RuntimeError('CUDA GPU not detected; select Kaggle GPU T4 x2 in Notebook settings.')
@@ -180,22 +180,30 @@ def run(model_id=DEFAULT_MODEL, cache_path=DEFAULT_CACHE, usage_path=DEFAULT_USA
     records={**old,**{x['media_path']:x for x in fresh}}
     payload={'model':model_id,'assets':[records[a['media_path']] for a in assets if a['media_path'] in records]}
     cache_path.write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
-    _write_usage(usage_path,model_id,usages,len(assets),len(todo))
+    _write_usage(usage_path,model_id,payload['assets'],len(assets),len(todo))
     for p in tmpdir.glob('*'):p.unlink(missing_ok=True)
     tmpdir.rmdir()
     print(f'Vision inspection finished: {len(fresh)} model calls over {len(todo)} uncached assets; cache at {cache_path}')
 
 
-def _write_usage(path,model,workers,total_assets,processed):
+def _write_usage(path,model,assets,total_assets,processed):
     path.parent.mkdir(parents=True,exist_ok=True)
+    successes=[x for x in assets if x.get('status')=='ok' and int(x.get('input_tokens',0))>0]
+    input_tokens=sum(int(x.get('input_tokens',0)) for x in successes)
+    output_tokens=sum(int(x.get('output_tokens',0)) for x in successes)
+    errors=sum(x.get('status')!='ok' for x in assets)
+    try:
+        with (DATA/'marketing_requests.csv').open(encoding='utf-8-sig',newline='') as f:request_count=sum(1 for _ in csv.DictReader(f))
+    except Exception:request_count=0
+    gpu_ids=sorted({x.get('gpu_id') for x in assets if x.get('gpu_id') is not None})
     obj={'provider':'Hugging Face model weights, local Transformers inference','model':model,'assets_in_manifest':total_assets,
-      'uncached_assets_processed':processed,'calls':sum(x.get('calls',0) for x in workers),
-      'input_tokens':sum(x.get('input_tokens',0) for x in workers),'output_tokens':sum(x.get('output_tokens',0) for x in workers),
-      'total_tokens':sum(x.get('input_tokens',0)+x.get('output_tokens',0) for x in workers),
-      'errors':sum(x.get('errors',0) for x in workers),'hosted_api_cost_usd':0.0,'gpu_workers':workers}
+      'uncached_assets_processed':processed,'cache_hits':max(0,total_assets-processed),'calls':len(successes),
+      'input_tokens':input_tokens,'output_tokens':output_tokens,'total_tokens':input_tokens+output_tokens,
+      'requests_in_output_run':request_count,'average_total_tokens_per_request':round((input_tokens+output_tokens)/request_count,2) if request_count else None,
+      'errors':errors,'hosted_api_cost_usd':0.0,'gpu_ids_used':gpu_ids}
     path.write_text(json.dumps(obj,indent=2),encoding='utf-8')
     report=path.parent/'usage_report.md'
-    report.write_text(f'''# Token usage and cost report\n\nFull media-analysis run: {total_assets} unique local creative assets; {obj['calls']} uncached inference calls.\n\n| Provider / model | Calls | Input tokens | Output tokens | Total tokens | Hosted API cost |\n|---|---:|---:|---:|---:|---:|\n| Local Transformers inference / `{model}` | {obj['calls']} | {obj['input_tokens']} | {obj['output_tokens']} | {obj['total_tokens']} | $0.00 |\n\n- GPU workers: {len(workers)} (each worker uses one GPU).\n- Cache hits/assets unchanged: {max(0,total_assets-processed)}.\n- Failed assets: {obj['errors']}.\n- Hosted model calls: 0; hosted inference cost: $0.00.\n- Weights are downloaded from the model host by `from_pretrained`; Kaggle internet must be enabled for the first run.\n''',encoding='utf-8')
+    report.write_text(f'''# Token usage and cost report\n\nFull media-analysis evidence used for the output run: {request_count} requests, {total_assets} unique local creative assets, {len(successes)} visual-analysis calls represented in the final cache.\n\n| Provider / model | Calls | Input tokens | Output tokens | Total tokens | Estimated cost |\n|---|---:|---:|---:|---:|---:|\n| Local Transformers inference / `{model}` | {len(successes)} | {input_tokens} | {output_tokens} | {input_tokens+output_tokens} | $0.00 hosted API cost |\n| **Total** | **{len(successes)}** | **{input_tokens}** | **{output_tokens}** | **{input_tokens+output_tokens}** | **$0.00 hosted API cost** |\n\n- Requests in output run: **{request_count}**\n- Average model tokens per request: **{obj['average_total_tokens_per_request'] if obj['average_total_tokens_per_request'] is not None else 'n/a'}**\n- New uncached assets processed this invocation: {processed}; reused cache entries: {obj['cache_hits']}.\n- GPU IDs used for cached inferences: {gpu_ids}.\n- Failed assets: {errors}.\n- Hosted model calls: 0; hosted inference API cost: $0.00.\n- Model weights are downloaded from Hugging Face by `from_pretrained`; Kaggle internet must be enabled for the first run.\n''',encoding='utf-8')
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
