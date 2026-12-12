@@ -19,7 +19,7 @@ The repository branch must contain these changes before using Cell 1. Select **G
 
 ```python
 %cd /kaggle/working/ko
-!pip -q install -U "transformers>=4.49.0" accelerate bitsandbytes qwen-vl-utils opencv-python-headless
+!pip -q install -U "transformers>=4.49.0,<5.0" accelerate bitsandbytes qwen-vl-utils opencv-python-headless
 
 import torch
 MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
